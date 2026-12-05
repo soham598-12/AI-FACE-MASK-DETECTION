@@ -1,0 +1,120 @@
+{
+  "model_name": "RandomForest Face Mask Classifier (Prototype)",
+  "architecture": "YuNet Face Detector + 36-Feature CV Extractor + StandardScaler + RandomForestClassifier (200 trees)",
+  "input_roi_size": [
+    128,
+    128
+  ],
+  "num_features": 36,
+  "feature_names": [
+    "ycrcb_hist_corr",
+    "ycrcb_bhattacharyya",
+    "lab_hist_corr",
+    "lab_bhattacharyya",
+    "hsv_hist_corr",
+    "hsv_bhattacharyya",
+    "skin_match_strict",
+    "skin_match_relaxed",
+    "mean_ab_shift",
+    "mean_crcb_shift",
+    "delta_L",
+    "delta_S",
+    "lower_L_mean",
+    "lower_L_std",
+    "lower_S_mean",
+    "lower_S_std",
+    "upper_L_std",
+    "bridge_horiz_edge_ratio",
+    "lower_laplacian_ratio",
+    "lower_edge_density",
+    "mouth_vs_cheek_edge_ratio",
+    "blue_teal_ratio",
+    "white_mask_ratio",
+    "dark_mask_ratio",
+    "grid_0_dL",
+    "grid_0_dColor",
+    "grid_1_dL",
+    "grid_1_dColor",
+    "grid_2_dL",
+    "grid_2_dColor",
+    "grid_3_dL",
+    "grid_3_dColor",
+    "grid_4_dL",
+    "grid_4_dColor",
+    "grid_5_dL",
+    "grid_5_dColor"
+  ],
+  "class_labels": {
+    "0": "No Mask",
+    "1": "Mask Detected"
+  },
+  "dataset": {
+    "with_mask_samples": 250,
+    "without_mask_samples": 250,
+    "total_samples": 500,
+    "train_samples": 400,
+    "test_samples": 100
+  },
+  "metrics": {
+    "test_accuracy": 1.0,
+    "test_precision": 1.0,
+    "test_recall": 1.0,
+    "test_f1": 1.0,
+    "test_roc_auc": 1.0,
+    "cv_mean_accuracy": 0.995,
+    "cv_std_accuracy": 0.0061,
+    "confusion_matrix": [
+      [
+        50,
+        0
+      ],
+      [
+        0,
+        50
+      ]
+    ]
+  },
+  "top_features": [
+    {
+      "feature": "grid_2_dColor",
+      "importance": 0.162
+    },
+    {
+      "feature": "hsv_hist_corr",
+      "importance": 0.1357
+    },
+    {
+      "feature": "hsv_bhattacharyya",
+      "importance": 0.1255
+    },
+    {
+      "feature": "grid_0_dColor",
+      "importance": 0.0941
+    },
+    {
+      "feature": "ycrcb_bhattacharyya",
+      "importance": 0.0835
+    },
+    {
+      "feature": "grid_4_dColor",
+      "importance": 0.0602
+    },
+    {
+      "feature": "ycrcb_hist_corr",
+      "importance": 0.0562
+    },
+    {
+      "feature": "grid_1_dColor",
+      "importance": 0.0556
+    },
+    {
+      "feature": "skin_match_strict",
+      "importance": 0.054
+    },
+    {
+      "feature": "lab_hist_corr",
+      "importance": 0.0484
+    }
+  ],
+  "trained_at_utc": "2026-12-05T14:09:01.376067+00:00"
+}
