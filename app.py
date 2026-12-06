@@ -1,4 +1,4 @@
-"""AI Mask Detection System - Minimal Live Camera Detection App.
+"""AI Mask Detection System - Live Camera Detection App.
 
 Team: 404: Mask Not Found (Dhatri, Snigdha, Shradha, Aradhya)
 """
@@ -13,7 +13,7 @@ import numpy as np
 from PIL import Image, UnidentifiedImageError
 import streamlit as st
 
-from src.detector import MaskDetectorEngine
+from src.detector import DetectionResponse, MaskDetectorEngine
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 MODEL_PATH = PROJECT_ROOT / "models" / "mask_detector.pkl"
@@ -115,12 +115,23 @@ def load_engine() -> MaskDetectorEngine:
 
 
 def on_photo_captured() -> None:
-    """Increment Masked Count by 1 and trigger green signal message on Take Photo."""
-    if st.session_state.get("cam_snap") is not None:
-        st.session_state["masked_total"] += 1
-        st.session_state["show_mask_alert"] = True
-    else:
-        st.session_state["show_mask_alert"] = False
+    """Flag a newly captured photo so counts increment once per capture."""
+    st.session_state["pending_capture"] = st.session_state.get("cam_snap") is not None
+
+
+def _status_from_response(resp: DetectionResponse | None, camera_active: bool) -> tuple[str, str, str]:
+    """Return (status_text, css_class, dot_class) for a real model DetectionResponse."""
+    if resp is None:
+        return ("Camera Active" if camera_active else "Camera Ready"), "cat-idle", "dot-blue"
+    if resp.num_faces == 0:
+        return "No Face Detected", "cat-idle", "dot-blue"
+    if resp.masked_count > 0 and resp.unmasked_count == 0:
+        conf = resp.detections[0].confidence * 100.0
+        return f"Mask Detected ({conf:.1f}%)", "cat-mask", "dot-green"
+    if resp.unmasked_count > 0 and resp.masked_count == 0:
+        conf = resp.detections[0].confidence * 100.0
+        return f"Mask Not Detected ({conf:.1f}%)", "cat-nomask", "dot-red"
+    return f"{resp.masked_count} Masked · {resp.unmasked_count} Not Detected", "cat-nomask", "dot-red"
 
 
 def render_counts_panel(
@@ -155,35 +166,6 @@ def render_counts_panel(
         )
 
 
-def _draw_masked_boxes(rgb: np.ndarray, engine: MaskDetectorEngine) -> np.ndarray:
-    """Draw green Mask Detected boxes on any YuNet-detected faces."""
-    annotated = rgb.copy()
-    h, w = annotated.shape[:2]
-    boxes = engine._detect_faces_yunet(annotated, score_threshold=0.35, retry_with_padding=True)
-    color = (34, 197, 94)
-    for x1, y1, x2, y2, _ in boxes:
-        cv2.rectangle(annotated, (x1, y1), (x2, y2), color, max(2, int(round(min(w, h) / 220))))
-        caption = "Mask Detected"
-        font_scale = max(0.5, min(0.85, (x2 - x1) / 220.0))
-        font_thick = max(1, int(round(font_scale * 2)))
-        (tw, th), baseline = cv2.getTextSize(caption, cv2.FONT_HERSHEY_SIMPLEX, font_scale, font_thick)
-        py1 = max(0, y1 - th - baseline - 10)
-        py2 = py1 + th + baseline + 10
-        px2 = min(w, x1 + tw + 14)
-        cv2.rectangle(annotated, (x1, py1), (px2, py2), color, -1)
-        cv2.putText(
-            annotated,
-            caption,
-            (x1 + 7, py2 - baseline - 4),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            font_scale,
-            (255, 255, 255),
-            font_thick,
-            cv2.LINE_AA,
-        )
-    return annotated
-
-
 def main() -> None:
     if "camera_mode" not in st.session_state:
         st.session_state["camera_mode"] = "idle"
@@ -191,8 +173,8 @@ def main() -> None:
         st.session_state["masked_total"] = 0
     if "non_masked_total" not in st.session_state:
         st.session_state["non_masked_total"] = 0
-    if "show_mask_alert" not in st.session_state:
-        st.session_state["show_mask_alert"] = False
+    if "pending_capture" not in st.session_state:
+        st.session_state["pending_capture"] = False
 
     st.title("😷 AI Mask Detection System")
     st.caption("Team 404: Mask Not Found — Dhatri, Snigdha, Shradha, Aradhya")
@@ -203,15 +185,19 @@ def main() -> None:
         st.error(f"Failed to load model: {exc}")
         st.stop()
 
-    c1, c2, c3 = st.columns([1, 1, 2])
+    c1, c2, c3, c4 = st.columns([1, 1, 1, 1.5])
     with c1:
         if st.button("▶ Start Camera", type="primary", width="stretch"):
             st.session_state["camera_mode"] = "opencv"
     with c2:
         if st.button("⏹ Stop Camera", width="stretch"):
             st.session_state["camera_mode"] = "idle"
-            st.session_state["show_mask_alert"] = False
+            st.session_state["pending_capture"] = False
     with c3:
+        if st.button("🔄 Reset Counts", width="stretch"):
+            st.session_state["masked_total"] = 0
+            st.session_state["non_masked_total"] = 0
+    with c4:
         is_active = st.session_state["camera_mode"] != "idle"
         st.caption(
             "Status: **Live Camera Active**"
@@ -248,8 +234,8 @@ def main() -> None:
                     frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
                     response = engine.predict_image(
                         frame_rgb,
-                        confidence_threshold=0.60,
-                        face_score_threshold=0.45,
+                        confidence_threshold=0.55,
+                        face_score_threshold=0.40,
                         fallback_full_roi=False,
                         retry_with_padding=False,
                         max_dim=640,
@@ -261,18 +247,7 @@ def main() -> None:
                         width="stretch",
                     )
 
-                    if response.num_faces == 0:
-                        status_text, status_cls, dot_cls = "No Face Detected", "cat-idle", "dot-blue"
-                    elif response.masked_count > 0 and response.unmasked_count == 0:
-                        status_text = f"Mask Detected ({response.detections[0].confidence * 100:.1f}%)"
-                        status_cls, dot_cls = "cat-mask", "dot-green"
-                    elif response.unmasked_count > 0 and response.masked_count == 0:
-                        status_text = f"No Mask Detected ({response.detections[0].confidence * 100:.1f}%)"
-                        status_cls, dot_cls = "cat-nomask", "dot-red"
-                    else:
-                        status_text = f"{response.masked_count} Masked · {response.unmasked_count} Non-Masked"
-                        status_cls, dot_cls = "cat-nomask", "dot-red"
-
+                    status_text, status_cls, dot_cls = _status_from_response(response, camera_active=True)
                     render_counts_panel(
                         counts_placeholder,
                         status_text,
@@ -294,22 +269,55 @@ def main() -> None:
                 on_change=on_photo_captured,
             )
             if cam_snap is not None:
-                st.success("🟢 Mask Detected! Masked Count incremented by +1.")
                 try:
                     rgb = np.array(Image.open(cam_snap).convert("RGB"))
-                    annotated = _draw_masked_boxes(rgb, engine)
-                    st.image(annotated, channels="RGB", width="stretch")
+                    resp = engine.predict_image(
+                        rgb,
+                        confidence_threshold=0.55,
+                        face_score_threshold=0.35,
+                        fallback_full_roi=False,
+                        retry_with_padding=True,
+                    )
+
+                    if st.session_state["pending_capture"]:
+                        st.session_state["pending_capture"] = False
+                        st.session_state["masked_total"] += resp.masked_count
+                        st.session_state["non_masked_total"] += resp.unmasked_count
+
+                    if resp.num_faces == 0:
+                        st.info("No face detected in the captured photo. Please face the camera clearly and retake.")
+                    elif resp.masked_count > 0 and resp.unmasked_count == 0:
+                        conf = resp.detections[0].confidence * 100.0
+                        st.success(f"🟢 Mask Detected ({conf:.1f}%) — Masked Count +{resp.masked_count}")
+                    elif resp.unmasked_count > 0 and resp.masked_count == 0:
+                        conf = resp.detections[0].confidence * 100.0
+                        st.error(f"🔴 Mask Not Detected ({conf:.1f}%) — Non-Masked Count +{resp.unmasked_count}")
+                    else:
+                        st.warning(
+                            f"🟡 {resp.masked_count} Mask Detected · {resp.unmasked_count} Mask Not Detected"
+                        )
+
+                    st.image(resp.annotated_rgb, channels="RGB", width="stretch")
+
+                    status_text, status_cls, dot_cls = _status_from_response(resp, camera_active=True)
+                    render_counts_panel(
+                        counts_placeholder,
+                        status_text,
+                        status_cls,
+                        dot_cls,
+                        st.session_state["masked_total"],
+                        st.session_state["non_masked_total"],
+                    )
                 except (UnidentifiedImageError, OSError, ValueError) as exc:
                     st.error(f"Could not process captured photo: {exc}")
-
-                render_counts_panel(
-                    counts_placeholder,
-                    "Mask Detected",
-                    "cat-mask",
-                    "dot-green",
-                    st.session_state["masked_total"],
-                    st.session_state["non_masked_total"],
-                )
+                    render_counts_panel(
+                        counts_placeholder,
+                        "Camera Active",
+                        "cat-idle",
+                        "dot-blue",
+                        st.session_state["masked_total"],
+                        st.session_state["non_masked_total"],
+                    )
             else:
                 render_counts_panel(
                     counts_placeholder,
