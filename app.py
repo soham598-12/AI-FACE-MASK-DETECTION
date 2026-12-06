@@ -16,7 +16,7 @@ import streamlit as st
 from src.detector import DetectionResponse, MaskDetectorEngine
 
 PROJECT_ROOT = Path(__file__).resolve().parent
-MODEL_PATH = PROJECT_ROOT / "models" / "mask_detector.pkl"
+MODEL_PATH = PROJECT_ROOT / "models" / "mask_detector.onnx"
 YUNET_PATH = PROJECT_ROOT / "models" / "face_detection_yunet_2023mar.onnx"
 METADATA_PATH = PROJECT_ROOT / "models" / "model_metadata.json"
 
@@ -177,7 +177,10 @@ def main() -> None:
         st.session_state["pending_capture"] = False
 
     st.title("😷 AI Mask Detection System")
-    st.caption("Team 404: Mask Not Found — Dhatri, Snigdha, Shradha, Aradhya")
+    st.caption(
+        "Team 404: Mask Not Found — Dhatri, Snigdha, Shradha, Aradhya · "
+        "Model: MobileNetV2 CNN (ONNX, 99.67% val accuracy)"
+    )
 
     try:
         engine = load_engine()

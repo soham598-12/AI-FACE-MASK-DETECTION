@@ -1,4 +1,4 @@
-"""Face detection and mask classification inference engine."""
+"""Face detection and MobileNetV2 ONNX mask classification inference engine."""
 
 from __future__ import annotations
 
@@ -44,18 +44,18 @@ class DetectionResponse:
 
 
 class MaskDetectorEngine:
-    """Combines OpenCV YuNet face detection with the trained mask classifier."""
+    """Combines OpenCV YuNet face detection with a MobileNetV2 ONNX mask classifier."""
 
     def __init__(
         self,
         model_path: Path,
         yunet_path: Path,
         metadata_path: Path | None = None,
-        face_score_threshold: float = 0.55,
+        face_score_threshold: float = 0.45,
     ) -> None:
         if not model_path.exists():
             raise FileNotFoundError(
-                f"Trained model file not found at {model_path}. Run `python -m src.train_model` first."
+                f"Trained model file not found at {model_path}."
             )
         if not yunet_path.exists():
             raise FileNotFoundError(
@@ -64,16 +64,21 @@ class MaskDetectorEngine:
 
         self.model_path = model_path
         self.yunet_path = yunet_path
-        self.classifier = joblib.load(model_path)
         self.face_score_threshold = face_score_threshold
+        self.is_onnx = model_path.suffix.lower() == ".onnx"
 
-        # Disable multi-process joblib pool overhead during low-latency single-frame inference.
-        if hasattr(self.classifier, "named_steps") and "classifier" in self.classifier.named_steps:
-            inner_clf = self.classifier.named_steps["classifier"]
-            if hasattr(inner_clf, "n_jobs"):
-                inner_clf.n_jobs = 1
-        elif hasattr(self.classifier, "n_jobs"):
-            self.classifier.n_jobs = 1
+        if self.is_onnx:
+            self.onnx_net = cv2.dnn.readNetFromONNX(str(model_path))
+            self.classifier = None
+        else:
+            self.onnx_net = None
+            self.classifier = joblib.load(model_path)
+            if hasattr(self.classifier, "named_steps") and "classifier" in self.classifier.named_steps:
+                inner_clf = self.classifier.named_steps["classifier"]
+                if hasattr(inner_clf, "n_jobs"):
+                    inner_clf.n_jobs = 1
+            elif hasattr(self.classifier, "n_jobs"):
+                self.classifier.n_jobs = 1
 
         self.metadata: dict = {}
         if metadata_path and metadata_path.exists():
@@ -105,7 +110,6 @@ class MaskDetectorEngine:
             self._last_input_size = (w, h)
         _, faces = self._face_detector.detect(bgr)
 
-        # Retry once with subtle border padding for tight uploaded portraits
         pad_x, pad_y = 0, 0
         if retry_with_padding and (faces is None or len(faces) == 0):
             pad_x = max(16, int(w * 0.15))
@@ -125,21 +129,50 @@ class MaskDetectorEngine:
         for row in faces:
             fx, fy, fw, fh = row[:4]
             score = float(row[14])
-            x1 = max(0, int(round(fx - pad_x)))
-            y1 = max(0, int(round(fy - pad_y)))
-            x2 = min(w, int(round(fx - pad_x + fw)))
-            y2 = min(h, int(round(fy - pad_y + fh)))
+            pad_w = int(round(fw * 0.04))
+            pad_h = int(round(fh * 0.04))
+            x1 = max(0, int(round(fx - pad_x)) - pad_w)
+            y1 = max(0, int(round(fy - pad_y)) - pad_h)
+            x2 = min(w, int(round(fx - pad_x + fw)) + pad_w)
+            y2 = min(h, int(round(fy - pad_y + fh)) + pad_h)
 
             if (x2 - x1) >= 24 and (y2 - y1) >= 24:
                 boxes.append((x1, y1, x2, y2, score))
 
         return boxes
 
+    def _predict_rois(self, rgb_image: np.ndarray, face_boxes: list[tuple[int, int, int, int, float]]) -> np.ndarray:
+        """Predict [no_mask_prob, mask_prob] for each face ROI."""
+        if self.is_onnx and self.onnx_net is not None:
+            probs_list: list[np.ndarray] = []
+            for x1, y1, x2, y2, _ in face_boxes:
+                roi = rgb_image[y1:y2, x1:x2]
+                resized = cv2.resize(roi, (224, 224), interpolation=cv2.INTER_AREA)
+                blob = cv2.dnn.blobFromImage(
+                    resized,
+                    scalefactor=1.0,
+                    size=(224, 224),
+                    mean=(0.0, 0.0, 0.0),
+                    swapRB=False,
+                    crop=False,
+                )
+                self.onnx_net.setInput(blob)
+                probs = self.onnx_net.forward()[0]
+                probs_list.append(probs)
+            return np.vstack(probs_list)
+
+        feature_rows = [
+            extract_face_features(rgb_image[y1:y2, x1:x2])
+            for (x1, y1, x2, y2, _) in face_boxes
+        ]
+        X_batch = np.vstack(feature_rows)
+        return self.classifier.predict_proba(X_batch)
+
     def predict_image(
         self,
         rgb_image: np.ndarray,
         confidence_threshold: float = 0.60,
-        face_score_threshold: float = 0.55,
+        face_score_threshold: float = 0.45,
         fallback_full_roi: bool = False,
         retry_with_padding: bool = True,
         max_dim: int = 1280,
@@ -184,12 +217,7 @@ class MaskDetectorEngine:
         low_confidence_count = 0
 
         if face_boxes:
-            feature_rows = [
-                extract_face_features(rgb_image[y1:y2, x1:x2])
-                for (x1, y1, x2, y2, _) in face_boxes
-            ]
-            X_batch = np.vstack(feature_rows)
-            probs_batch = self.classifier.predict_proba(X_batch)
+            probs_batch = self._predict_rois(rgb_image, face_boxes)
 
             for idx, ((x1, y1, x2, y2, face_score), probs) in enumerate(
                 zip(face_boxes, probs_batch), start=1
